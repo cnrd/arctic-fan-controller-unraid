@@ -64,6 +64,7 @@ EOF
       mkdir -p "${kernel_tree}"
       log "Extracting ${archive}"
       tar -xf "${archive}" -C "${kernel_tree}"
+      [ -f "${kernel_tree}/Makefile" ] || die "${archive_url} did not extract to a full kernel tree (missing Makefile); the upstream release asset for ${release} may be malformed"
       cat > "${kernel_source_json}" <<EOF
 {
   "mode": "ich777",

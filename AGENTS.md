@@ -43,16 +43,18 @@ The plugin is a kernel-module loader only. Do not add fan curves, PWM policy, te
 - `plugin/etc/rc.d/rc.arctic-fan-controller`: Unraid service wrapper.
 - `arctic-fan-controller.plg`: Unraid plugin metadata and install/remove actions.
 - `tests/loader-tests.sh`: shell test harness for loader behavior.
+- `tests/fetch-kernel-tests.sh`: shell test harness for kernel fetch script behavior.
 
 ## Validation
 
 Run the smallest relevant checks after changes. For broad changes, use:
 
 ```sh
-bash -n plugin/usr/local/sbin/arctic-fan-controller-loader plugin/etc/rc.d/rc.arctic-fan-controller tests/loader-tests.sh scripts/*.sh
+bash -n plugin/usr/local/sbin/arctic-fan-controller-loader plugin/etc/rc.d/rc.arctic-fan-controller tests/loader-tests.sh tests/fetch-kernel-tests.sh scripts/*.sh
 xmllint --noout arctic-fan-controller.plg
 ruby -e 'require "yaml"; YAML.load_file(".github/workflows/build.yml")'
 tests/loader-tests.sh
+tests/fetch-kernel-tests.sh
 git diff --check
 ```
 
