@@ -28,6 +28,7 @@ The plugin is a kernel-module loader only. Do not add fan curves, PWM policy, te
   - `arctic-fan-controller-<KERNELRELEASE>.zip`
 - Build manifests must identify the repository commit, exact target kernel, kernel source verification status, upstream driver pin, module metadata, and module SHA256.
 - Scheduled builds should skip already-complete releases and should require trusted kernel-source digest data.
+- Scheduled builds also skip kernel releases listed in `kernel-blacklist.txt` (for example when an upstream kernel-source archive is malformed); manual `workflow_dispatch` runs are not subject to the blacklist.
 
 ## Important Files
 
@@ -35,6 +36,7 @@ The plugin is a kernel-module loader only. Do not add fan curves, PWM policy, te
 - `driver/compat.h`: compatibility definitions for building older/newer Unraid kernels without changing the driver.
 - `driver/Makefile`: external module build flags and source inclusion.
 - `.github/workflows/build.yml`: kernel-specific build, verification, attestation, and release publication.
+- `kernel-blacklist.txt`: kernel releases scheduled builds must skip; remove an entry once the upstream release is republished with a valid archive.
 - `scripts/fetch-kernel.sh`: resolves and verifies kernel build inputs.
 - `scripts/prepare-kernel.sh`: prepares the downloaded kernel tree for external module builds.
 - `scripts/build-module.sh`: builds `arctic_fan_controller.ko`.

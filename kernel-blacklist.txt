@@ -1,0 +1,10 @@
+# Kernel releases that scheduled builds must skip.
+#
+# One kernel release (uname -r value) per line. Blank lines and lines
+# starting with '#' are ignored. Remove an entry once the upstream
+# release is republished with a valid kernel-source archive.
+#
+# 6.18.68-Unraid: ich777's linux-6.18.68-Unraid.tar.xz (published
+# 2026-12-15) is a ~1 MB patch-only archive, not a full kernel tree
+# (no Makefile or sources); scheduled builds fail during prepare-kernel.
+6.18.68-Unraid

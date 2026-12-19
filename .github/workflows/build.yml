@@ -70,6 +70,14 @@ jobs:
             release_tag="kernel-${kernelrelease}"
             artifact_name="arctic-fan-controller-${kernelrelease}"
 
+            if [ -f "${GITHUB_WORKSPACE}/kernel-blacklist.txt" ] && \
+               grep -Fxq -e "${kernelrelease}" "${GITHUB_WORKSPACE}/kernel-blacklist.txt"; then
+              echo "skip=true" >> "${GITHUB_OUTPUT}"
+              echo "kernelrelease=${kernelrelease}" >> "${GITHUB_OUTPUT}"
+              echo "Blacklisted kernel release ${kernelrelease}; skipping scheduled build."
+              exit 0
+            fi
+
             assets="$(gh release view "${release_tag}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
             if printf '%s\n' "${assets}" | grep -Fxq "${artifact_name}.zip" && \
                printf '%s\n' "${assets}" | grep -Fxq "arctic_fan_controller.ko" && \
