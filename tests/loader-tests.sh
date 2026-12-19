@@ -10,7 +10,7 @@ failures=0
 setup() {
   tmp_root="$(mktemp -d /tmp/arctic-loader-tests.XXXXXX)"
   mkdir -p "${tmp_root}/bin" "${tmp_root}/cache" "${tmp_root}/tmp" "${tmp_root}/releases"
-  unset AFC_TEST_LOADED AFC_TEST_NATIVE_PATH AFC_TEST_MODULE_NAME AFC_TEST_MODULE_VERMAGIC AFC_TEST_MODULE_ALIAS
+  unset AFC_TEST_LOADED AFC_TEST_NATIVE_PATH AFC_TEST_MODULE_NAME AFC_TEST_MODULE_VERMAGIC AFC_TEST_MODULE_ALIAS AFC_TEST_MODPROBE_FAIL
 
   cat > "${tmp_root}/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -74,6 +74,9 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$1" >> "${AFC_TEST_MODPROBE_LOG}"
+if [ "${AFC_TEST_MODPROBE_FAIL:-0}" = "1" ]; then
+  exit 1
+fi
 EOF
 
   chmod 755 "${tmp_root}/bin/"*
@@ -142,7 +145,10 @@ run_loader() {
     "${loader}" >"${tmp_root}/stdout.log" 2>"${tmp_root}/stderr.log"
 }
 
-assert_pass() {
+# assert_ok runs the test function in a fresh sandbox. The test function
+# encodes the expected observation (e.g. "! run_loader" for scenarios where
+# the loader must fail) and must exit 0 for the case to pass.
+assert_ok() {
   local case_name="$1"
   shift
   setup
@@ -152,20 +158,8 @@ assert_pass() {
     printf 'not ok - %s\n' "${case_name}" >&2
     [ ! -f "${tmp_root}/stderr.log" ] || sed 's/^/# stderr: /' "${tmp_root}/stderr.log" >&2
     [ ! -f "${tmp_root}/insmod.log" ] || sed 's/^/# insmod: /' "${tmp_root}/insmod.log" >&2
+    [ ! -f "${tmp_root}/modprobe.log" ] || sed 's/^/# modprobe: /' "${tmp_root}/modprobe.log" >&2
     failures=$((failures + 1))
-  fi
-  teardown
-}
-
-assert_fail() {
-  local case_name="$1"
-  shift
-  setup
-  if "$@"; then
-    printf 'not ok - %s\n' "${case_name}" >&2
-    failures=$((failures + 1))
-  else
-    printf 'ok - %s\n' "${case_name}"
   fi
   teardown
 }
@@ -190,7 +184,7 @@ test_no_cache_valid_release() {
 }
 
 test_release_missing() {
-  ! run_loader
+  ! run_loader && [ ! -d "${tmp_root}/cache/modules/6.18.38-Unraid" ]
 }
 
 test_wrong_sha() {
@@ -259,8 +253,16 @@ test_network_failure() {
 test_incomplete_download_no_cache_write() {
   make_release "6.18.38-Unraid"
   rm -f "${tmp_root}/releases/kernel-6.18.38-Unraid/arctic_fan_controller.ko.sha256"
-  ! run_loader
-  [ ! -d "${tmp_root}/cache/modules/6.18.38-Unraid" ]
+  ! run_loader && [ ! -d "${tmp_root}/cache/modules/6.18.38-Unraid" ]
+}
+
+test_native_modprobe_failure_fails_loudly() {
+  export AFC_TEST_NATIVE_PATH="/lib/modules/6.18.38-Unraid/kernel/drivers/hwmon/arctic_fan_controller.ko"
+  export AFC_TEST_MODPROBE_FAIL=1
+  ! run_loader &&
+    [ ! -s "${tmp_root}/insmod.log" ] &&
+    grep -Fq "modprobe failed" "${tmp_root}/stderr.log" &&
+    ! grep -Fq "loaded successfully" "${tmp_root}/stderr.log"
 }
 
 test_corrupt_cache_redownloads() {
@@ -280,22 +282,23 @@ test_idempotent_rerun_loaded() {
   [ ! -s "${tmp_root}/insmod.log" ]
 }
 
-assert_pass "native module available" test_native_module_available
-assert_pass "exact verified cached module" test_exact_verified_cached_module
-assert_pass "no cache valid release" test_no_cache_valid_release
-assert_fail "GitHub release missing" test_release_missing
-assert_fail "wrong SHA" test_wrong_sha
-assert_fail "manifest kernel mismatch" test_manifest_kernel_mismatch
-assert_fail "manifest module SHA mismatch" test_manifest_sha_mismatch
-assert_fail "wrong module vermagic" test_wrong_vermagic
-assert_fail "wrong module alias" test_wrong_alias
-assert_fail "kernel source not verified" test_kernel_source_not_verified
-assert_pass "non-native modinfo path ignored" test_non_native_modinfo_path_ignored
-assert_pass "stale cache previous kernel ignored" test_stale_cache_previous_kernel
-assert_pass "module already loaded" test_module_already_loaded
-assert_fail "network failure" test_network_failure
-assert_fail "incomplete download" test_incomplete_download_no_cache_write
-assert_pass "corrupt cache redownloads" test_corrupt_cache_redownloads
-assert_pass "rerun is idempotent when loaded" test_idempotent_rerun_loaded
+assert_ok "native module available" test_native_module_available
+assert_ok "exact verified cached module" test_exact_verified_cached_module
+assert_ok "no cache valid release" test_no_cache_valid_release
+assert_ok "GitHub release missing" test_release_missing
+assert_ok "wrong SHA" test_wrong_sha
+assert_ok "manifest kernel mismatch" test_manifest_kernel_mismatch
+assert_ok "manifest module SHA mismatch" test_manifest_sha_mismatch
+assert_ok "wrong module vermagic" test_wrong_vermagic
+assert_ok "wrong module alias" test_wrong_alias
+assert_ok "kernel source not verified" test_kernel_source_not_verified
+assert_ok "non-native modinfo path ignored" test_non_native_modinfo_path_ignored
+assert_ok "stale cache previous kernel ignored" test_stale_cache_previous_kernel
+assert_ok "module already loaded" test_module_already_loaded
+assert_ok "network failure" test_network_failure
+assert_ok "incomplete download" test_incomplete_download_no_cache_write
+assert_ok "native modprobe failure fails loudly" test_native_modprobe_failure_fails_loudly
+assert_ok "corrupt cache redownloads" test_corrupt_cache_redownloads
+assert_ok "rerun is idempotent when loaded" test_idempotent_rerun_loaded
 
 [ "${failures}" -eq 0 ] || exit 1

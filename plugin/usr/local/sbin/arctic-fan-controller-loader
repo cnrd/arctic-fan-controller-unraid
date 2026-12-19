@@ -135,7 +135,12 @@ try_load_native() {
     return 0
   fi
 
-  "${MODPROBE_CMD}" "${MODULE_NAME}"
+  # Explicit check: this function runs in an if-condition context where
+  # errexit is ignored, so a failing modprobe must not fall through to the
+  # success log below.
+  if ! "${MODPROBE_CMD}" "${MODULE_NAME}"; then
+    die "modprobe failed for native ${MODULE_NAME} module"
+  fi
   log "Native ${MODULE_NAME} loaded successfully"
   return 0
 }
@@ -291,7 +296,12 @@ ensure_verified_cache() {
     quarantine_cache "${target}"
   fi
 
-  verified_tmp="$(download_and_verify)"
+  # Explicit status check: errexit is not inherited inside the
+  # command-substitution subshell running this function, so a failed
+  # download must not fall through to cache handling with an empty path.
+  if ! verified_tmp="$(download_and_verify)"; then
+    return 1
+  fi
   cache_verified_download "${verified_tmp}"
   rm -rf "${verified_tmp}"
   printf '%s\n' "$(cache_dir)"
@@ -334,7 +344,11 @@ main() {
     return 0
   fi
 
-  verified_cache="$(ensure_verified_cache)"
+  # Explicit check: never pass an empty or partially resolved cache path to
+  # load_external, regardless of errexit behavior inside substitutions.
+  if ! verified_cache="$(ensure_verified_cache)"; then
+    return 1
+  fi
   load_external "${verified_cache}"
 }
 
