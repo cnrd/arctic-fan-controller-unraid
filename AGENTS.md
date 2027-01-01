@@ -27,14 +27,16 @@ The plugin is a kernel-module loader only. Do not add fan curves, PWM policy, te
   - `build-manifest.json`
   - `arctic-fan-controller-<KERNELRELEASE>.zip`
 - Build manifests must identify the repository commit, exact target kernel, kernel source verification status, upstream driver pin, module metadata, and module SHA256.
-- Scheduled builds should skip already-complete releases and should require trusted kernel-source digest data.
-- Scheduled builds also skip kernel releases listed in `kernel-blacklist.txt` (for example when an upstream kernel-source archive is malformed); manual `workflow_dispatch` runs are not subject to the blacklist.
+- Automatic builds skip complete releases at the current or a newer driver revision, require trusted kernel-source digests, and skip `kernel-blacklist.txt`. Manual `workflow_dispatch` bypasses the blacklist.
+- For a driver rollout, increment `driver/REVISION` and push that change to `main` first. The workflow rebuilds outdated releases with at most three parallel jobs. Confirm the published manifests before raising `PREFERRED_DRIVER_REVISION` in the loader in a separate plugin update.
+- Keep `1 <= MINIMUM_DRIVER_REVISION <= PREFERRED_DRIVER_REVISION <= driver/REVISION`. Raise the minimum only to prohibit older drivers even when offline. Missing `driver_revision` means revision 1; invalid values must fail verification.
 
 ## Important Files
 
 - `driver/arctic_fan_controller.c`: vendored upstream driver; do not edit casually.
 - `driver/compat.h`: compatibility definitions for building older/newer Unraid kernels without changing the driver.
 - `driver/Makefile`: external module build flags and source inclusion.
+- `scripts/revisions.py`: driver policy validation and release selection.
 - `.github/workflows/build.yml`: kernel-specific build, verification, attestation, and release publication.
 - `kernel-blacklist.txt`: kernel releases scheduled builds must skip; remove an entry once the upstream release is republished with a valid archive.
 - `scripts/fetch-kernel.sh`: resolves and verifies kernel build inputs.
@@ -59,6 +61,8 @@ Run the smallest relevant checks after changes. For broad changes, use:
 bash -n plugin/usr/local/sbin/arctic-fan-controller-loader plugin/etc/rc.d/rc.arctic-fan-controller tests/loader-tests.sh tests/fetch-kernel-tests.sh scripts/*.sh
 xmllint --noout arctic-fan-controller.plg
 python3 scripts/plugin-checksums.py
+python3 scripts/revisions.py check
+python3 -B tests/test_revisions.py
 ruby -e 'require "yaml"; YAML.load_file(".github/workflows/build.yml")'
 tests/loader-tests.sh
 tests/fetch-kernel-tests.sh

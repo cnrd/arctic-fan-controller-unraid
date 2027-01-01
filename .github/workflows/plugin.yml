@@ -17,6 +17,8 @@ jobs:
           persist-credentials: false
       - name: Verify installer URLs and SHA256 checksums
         run: python3 scripts/plugin-checksums.py
+      - name: Check minimum, preferred and build revisions
+        run: python3 scripts/revisions.py check
       - name: Run loader regression tests
         run: tests/loader-tests.sh
       - name: Test release selection

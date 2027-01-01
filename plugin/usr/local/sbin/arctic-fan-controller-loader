@@ -9,6 +9,8 @@ CHECKSUM_FILE="${MODULE_FILE}.sha256"
 MANIFEST_FILE="build-manifest.json"
 EXPECTED_ALIAS="hid:b0003g*v00003904p0000F001"
 DEFAULT_RELEASE_BASE_URL="https://github.com/cnrd/arctic-fan-controller-unraid/releases/download"
+PREFERRED_DRIVER_REVISION=2
+MINIMUM_DRIVER_REVISION=1
 
 CACHE_ROOT="${AFC_CACHE_ROOT:-/boot/config/plugins/${PLUGIN_NAME}}"
 TMP_ROOT="${AFC_TMP_ROOT:-/tmp/${PLUGIN_NAME}}"
@@ -211,11 +213,30 @@ verify_modinfo() {
   log "modinfo verification passed for ${module}"
 }
 
-verify_module_set() {
-  dir="$1"
+# Only a missing field denotes a legacy build. Reject null, strings, booleans
+# and out-of-range numbers before using the value in shell comparisons.
+manifest_revision() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -er '
+      if has("driver_revision") then .driver_revision else 1 end
+      | select(type == "number" and . >= 1 and . <= 2147483647 and floor == .)
+      | floor' "$1"
+  else
+    php -r '
+      $m = json_decode(file_get_contents($argv[1]), true);
+      $r = array_key_exists("driver_revision", $m) ? $m["driver_revision"] : 1;
+      if (!is_int($r) || $r < 1 || $r > 2147483647) exit(1);
+      echo $r, "\n";
+    ' "$1"
+  fi
+}
+
+verified_revision() {
+  local dir="$1"
   verify_sha256 "${dir}"
   verify_manifest "${dir}"
   verify_modinfo "${dir}"
+  manifest_revision "${dir}/${MANIFEST_FILE}" || die "invalid manifest driver_revision"
 }
 
 cache_dir() {
@@ -227,7 +248,7 @@ quarantine_cache() {
   [ -d "${dir}" ] || return 0
   quarantine="${dir}.invalid.$(date +%Y%m%d%H%M%S)"
   warn "cache verification failed; moving ${dir} to ${quarantine}"
-  mv "${dir}" "${quarantine}" 2>/dev/null || rm -rf "${dir}"
+  mv "${dir}" "${quarantine}" || die "cannot quarantine cache at ${dir}"
 }
 
 download_asset() {
@@ -250,20 +271,32 @@ download_and_verify() {
     die "No verified ARCTIC Fan Controller checksum available for ${KERNELRELEASE}"
   download_asset "${MANIFEST_FILE}" "${tmp_dir}/${MANIFEST_FILE}" ||
     die "No verified ARCTIC Fan Controller manifest available for ${KERNELRELEASE}"
-  verify_module_set "${tmp_dir}"
+  verified_revision "${tmp_dir}"
 }
 
-# Scope cleanup to this invocation. Only the exact cache path is passed to
-# load_external; no command substitution needs to return it on success.
+# Keep the old directory until the replacement has been verified on flash.
+# The two renames are on the same filesystem; recover if power was lost
+# between them. Never use a backup without verifying it again.
 ensure_verified_cache() (
   target="$1"
+  backup="${target}.previous"
+  cached=0
+  if [ ! -e "${target}" ] && [ -d "${backup}" ]; then
+    mv "${backup}" "${target}" || die "cannot recover previous cache"
+  fi
   if [ -d "${target}" ]; then
     log "Cached module found for ${KERNELRELEASE}: ${target}"
-    if (verify_module_set "${target}"); then
-      log "Cache verification passed for ${KERNELRELEASE}"
-      return 0
+    if cached="$(verified_revision "${target}")"; then
+      log "Cache verification passed for ${KERNELRELEASE}, driver revision ${cached}"
+      [ ! -d "${backup}" ] || rm -rf "${backup}"
+      if [ "${cached}" -ge "${PREFERRED_DRIVER_REVISION}" ]; then
+        return 0
+      fi
+      log "Looking for driver revision ${PREFERRED_DRIVER_REVISION} or newer"
+    else
+      cached=0
+      warn "cached module failed verification; requesting a replacement"
     fi
-    quarantine_cache "${target}"
   fi
 
   mkdir -p "${TMP_ROOT}" || die "cannot create download directory ${TMP_ROOT}"
@@ -271,7 +304,19 @@ ensure_verified_cache() (
     die "cannot create temporary download directory"
   staging=""
   trap 'rm -rf "${tmp_dir}"; if [ -n "${staging}" ]; then rm -rf "${staging}"; fi' EXIT
-  download_and_verify "${tmp_dir}"
+  if ! downloaded="$(download_and_verify "${tmp_dir}")"; then
+    downloaded=0
+  fi
+  if [ "${downloaded}" -le "${cached}" ] && [ "${cached}" -ge "${MINIMUM_DRIVER_REVISION}" ]; then
+    warn "no verified upgrade available; retaining verified driver revision ${cached}"
+    return 0
+  fi
+  if [ "${downloaded}" -lt "${MINIMUM_DRIVER_REVISION}" ]; then
+    die "no verified driver at or above minimum revision ${MINIMUM_DRIVER_REVISION} for ${KERNELRELEASE}"
+  fi
+  if [ "${downloaded}" -lt "${PREFERRED_DRIVER_REVISION}" ]; then
+    warn "using verified revision ${downloaded} until revision ${PREFERRED_DRIVER_REVISION} is available"
+  fi
 
   parent="${target%/*}"
   mkdir -p "${parent}" || die "cannot create cache directory ${parent}"
@@ -283,11 +328,27 @@ ensure_verified_cache() (
     die "cannot set cache permissions in ${staging}"
 
   # Verify the bytes written to flash before publishing the directory.
-  verify_module_set "${staging}"
-  [ ! -e "${target}" ] || die "refusing to overwrite existing cache directory ${target}"
-  mv "${staging}" "${target}" || die "cannot install verified cache at ${target}"
+  staged="$(verified_revision "${staging}")" || die "staged cache failed verification"
+  [ "${staged}" = "${downloaded}" ] || die "driver revision changed while staging"
+  if [ "${cached}" -gt 0 ]; then
+    mv "${target}" "${backup}" || die "cannot preserve previous cache"
+  elif [ -d "${target}" ]; then
+    quarantine_cache "${target}"
+  elif [ -e "${target}" ]; then
+    die "refusing to overwrite ${target}"
+  fi
+  if ! mv "${staging}" "${target}"; then
+    if [ -d "${backup}" ]; then
+      mv "${backup}" "${target}" || die "cannot restore previous cache from ${backup}"
+    fi
+    die "cannot install verified cache at ${target}"
+  fi
   staging=""
-  log "Cached verified module set at ${target}"
+  [ ! -d "${backup}" ] || rm -rf "${backup}"
+  log "Cached verified module set at ${target}, driver revision ${staged}"
+  if module_loaded; then
+    log "Driver revision ${staged} staged for the next reboot"
+  fi
 )
 
 load_external() {
@@ -322,9 +383,11 @@ main() {
     return 0
   fi
 
-  if module_loaded; then
-    log "${MODULE_NAME} is already loaded; no action required"
-    return 0
+  # Serialize replacement and loading without writing a lock file to flash.
+  if command -v flock >/dev/null 2>&1; then
+    mkdir -p "${CACHE_ROOT}"
+    exec 9<"${CACHE_ROOT}"
+    flock -n 9 || die "another loader is updating the module cache"
   fi
 
   verified_cache="$(cache_dir)"

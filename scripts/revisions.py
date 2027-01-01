@@ -25,6 +25,19 @@ def build_revision():
     return revision(json.loads((ROOT / "driver/REVISION").read_text()))
 
 
+def check_policy(loader, wanted):
+    def constant(name):
+        values = re.findall(rf"^{name}_DRIVER_REVISION=([1-9][0-9]*)$", loader, re.MULTILINE)
+        if len(values) != 1:
+            raise ValueError(f"Expected one positive integer for {name}_DRIVER_REVISION")
+        return revision(int(values[0]))
+
+    minimum = constant("MINIMUM")
+    preferred = constant("PREFERRED")
+    if not minimum <= preferred <= wanted:
+        raise ValueError(f"Expected minimum <= preferred <= build, got {minimum}, {preferred}, {wanted}")
+
+
 def api(path, *args):
     return json.loads(subprocess.check_output(["gh", "api", path, *args]))
 
@@ -98,6 +111,10 @@ def plan(event, wanted):
 
 def main():
     wanted = build_revision()
+    check_policy((ROOT / "plugin/usr/local/sbin/arctic-fan-controller-loader").read_text(), wanted)
+    if sys.argv[1] == "check":
+        print(f"Loader policy valid for build revision {wanted}")
+        return
     event = os.environ["GITHUB_EVENT_NAME"]
     if sys.argv[1] == "plan":
         print("kernels=" + json.dumps(plan(event, wanted), separators=(",", ":")))
@@ -112,7 +129,7 @@ def main():
         print(f"skip={'false' if build else 'true'}")
         print("previous_commit=" + commit)
     else:
-        sys.exit("Expected plan or resolve")
+        sys.exit("Expected check, plan or resolve")
 
 
 if __name__ == "__main__":

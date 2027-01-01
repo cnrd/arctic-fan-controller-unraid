@@ -73,6 +73,16 @@ class RevisionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 revisions.needs_build(KERNEL, release(), 2)
 
+    def test_policy_order(self):
+        loader = "MINIMUM_DRIVER_REVISION=1\nPREFERRED_DRIVER_REVISION=2\n"
+        revisions.check_policy(loader, 3)
+        with self.assertRaises(ValueError):
+            revisions.check_policy(loader, 1)
+        with self.assertRaises(ValueError):
+            revisions.check_policy(loader.replace("=1", "=3"), 3)
+        with self.assertRaises(ValueError):
+            revisions.check_policy(loader.replace("=1", "=0"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,9 +57,10 @@ After every reboot the plugin automatically:
 4. Downloads and verifies the matching release if necessary.
 5. Loads the verified module.
 
-A valid cached module remains pinned for that exact kernel. Replacing assets in
-an existing GitHub release does not update or reload modules on installed
-systems automatically.
+The plugin checks the cached **driver revision** on boot, plugin update, and
+manual retry. A verified cache at or above the preferred revision works offline
+without contacting GitHub. If the driver is already running, the plugin stages
+an update for the next reboot and leaves fan control uninterrupted.
 
 The plugin **never**:
 
@@ -213,6 +214,10 @@ The project intentionally separates:
 # Build System
 
 GitHub Actions automatically builds the module for supported Unraid kernels.
+Changing `driver/REVISION` on `main` queues rebuilds of outdated published
+kernel releases. Every six hours the workflow also checks the latest Unraid
+kernel and retries incomplete or outdated releases. Automatic builds skip
+blacklisted kernels and require a verified source archive.
 
 For every build the workflow:
 
@@ -259,6 +264,7 @@ Each release includes a machine-readable manifest describing:
 - GitHub Actions run
 - build runner
 - target kernel
+- `driver_revision` (older manifests without this field count as revision 1)
 - kernel source
 - kernel source verification
 - upstream driver commit
@@ -276,56 +282,21 @@ inputs.
 
 # Plugin Behaviour
 
-The plugin follows this boot sequence:
+The plugin prefers the native driver. For external modules it accepts only the
+**exact** kernel reported by `uname -r`. The current loader prefers driver
+revision **2** and accepts revision **1** as the minimum.
 
-```
-Boot
- │
- ▼
-Native driver available?
- │
- ├── Yes
- │      ▼
- │   modprobe
- │      ▼
- │     Done
- │
- └── No
-        ▼
-Cached module exists?
-        │
-        ├── Yes
-        │
-        │ Verify
-        │
-        ▼
-      Load module
-        │
-        └── No
-               ▼
-Download matching release
-               │
-               ▼
-Verify
- • SHA256
- • Manifest
- • Vermagic
- • Module metadata
-               │
-               ▼
-Cache to flash
-               │
-               ▼
-Load module
-```
+| State | Action |
+|---|---|
+| Verified cache meets the preferred revision | Use it without a download. |
+| Verified cache meets only the minimum | Try to upgrade. If the download fails verification or is unavailable, warn and use the verified cache. |
+| Missing, invalid or below-minimum cache | Require a verified download meeting the minimum before loading. |
+| Module already loaded | Update the cache if needed. Never unload or replace the running driver. |
 
-The plugin always matches the **exact** kernel reported by:
-
-```
-uname -r
-```
-
-It never falls back to another kernel version.
+The loader verifies replacement files on flash before switching caches.
+It never downgrades a verified cache. A module below the minimum cannot be
+loaded again, even offline. To retry before rebooting, run
+`/usr/local/sbin/arctic-fan-controller-loader`.
 
 ---
 

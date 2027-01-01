@@ -4,6 +4,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 loader="${repo_root}/plugin/usr/local/sbin/arctic-fan-controller-loader"
+build_revision="$(cat "${repo_root}/driver/REVISION")"
 tmp_root=""
 failures=0
 
@@ -11,6 +12,9 @@ setup() {
   tmp_root="$(mktemp -d /tmp/arctic-loader-tests.XXXXXX)"
   mkdir -p "${tmp_root}/bin" "${tmp_root}/cache" "${tmp_root}/tmp" "${tmp_root}/releases"
   unset AFC_TEST_LOADED AFC_TEST_NATIVE_PATH AFC_TEST_MODULE_NAME AFC_TEST_MODULE_VERMAGIC AFC_TEST_MODULE_ALIAS AFC_TEST_MODPROBE_FAIL
+  test_loader="${loader}"
+  cache="${tmp_root}/cache/modules/6.18.38-Unraid"
+  release="${tmp_root}/releases/kernel-6.18.38-Unraid"
 
   cat > "${tmp_root}/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -26,6 +30,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ -n "${out}" ] && [ -n "${url}" ] || exit 2
+printf '%s\n' "${url}" >> "${AFC_TEST_DOWNLOAD_LOG}"
 [ -f "${url}" ] || exit 22
 cat "${url}" > "${out}"
 EOF
@@ -82,6 +87,7 @@ EOF
   chmod 755 "${tmp_root}/bin/"*
   : > "${tmp_root}/insmod.log"
   : > "${tmp_root}/modprobe.log"
+  : > "${tmp_root}/downloads.log"
 }
 
 teardown() {
@@ -93,9 +99,15 @@ manifest() {
   local sha="$2"
   local name="${3:-arctic_fan_controller}"
   local verified="${4:-true}"
+  local revision="${5:-${build_revision}}"
+  local field=""
+  if [ "${revision}" != legacy ]; then
+    field="\"driver_revision\": ${revision},"
+  fi
   cat <<EOF
 {
   "schema_version": 1,
+  ${field}
   "target": {"kernelrelease": "${kernel}"},
   "kernel_source": {"sha256_verified": ${verified}},
   "module": {"file": "arctic_fan_controller.ko", "name": "${name}", "sha256": "${sha}"}
@@ -118,7 +130,7 @@ make_module_set() {
   sha="$(sha256sum "${dir}/arctic_fan_controller.ko" | awk '{print $1}')"
   printf '%s  %s\n' "${sha}" "arctic_fan_controller.ko" > "${dir}/arctic_fan_controller.ko.sha256"
   manifest_sha="${manifest_sha_override:-${sha}}"
-  manifest "${manifest_kernel}" "${manifest_sha}" "${name}" "${verified}" > "${dir}/build-manifest.json"
+  manifest "${manifest_kernel}" "${manifest_sha}" "${name}" "${verified}" "${8:-}" > "${dir}/build-manifest.json"
 }
 
 make_release() {
@@ -142,7 +154,20 @@ run_loader() {
     AFC_LOG_SYSLOG=0 \
     AFC_TEST_INSMOD_LOG="${tmp_root}/insmod.log" \
     AFC_TEST_MODPROBE_LOG="${tmp_root}/modprobe.log" \
-    "${loader}" >"${tmp_root}/stdout.log" 2>"${tmp_root}/stderr.log"
+    AFC_TEST_DOWNLOAD_LOG="${tmp_root}/downloads.log" \
+    "${test_loader}" >"${tmp_root}/stdout.log" 2>"${tmp_root}/stderr.log"
+}
+
+# Exercise future policies without adding a way to lower the installed minimum.
+policy() {
+  test_loader="${tmp_root}/loader"
+  sed -e "s/^PREFERRED_DRIVER_REVISION=.*/PREFERRED_DRIVER_REVISION=$1/" \
+      -e "s/^MINIMUM_DRIVER_REVISION=.*/MINIMUM_DRIVER_REVISION=$2/" \
+      "${loader}" > "${test_loader}" && chmod +x "${test_loader}"
+}
+
+revision_set() {
+  make_module_set "$1" 6.18.38-Unraid "$3" "" "" "" true "$2"
 }
 
 # assert_ok runs the test function in a fresh sandbox. The test function
@@ -288,9 +313,103 @@ test_stale_cache_previous_kernel() {
 
 test_module_already_loaded() {
   export AFC_TEST_LOADED=1
-  make_release "6.18.38-Unraid"
-  run_loader
-  [ ! -s "${tmp_root}/insmod.log" ] && [ ! -d "${tmp_root}/cache/modules/6.18.38-Unraid" ]
+  policy 2 1 &&
+    revision_set "${cache}" legacy old &&
+    revision_set "${release}" 2 new &&
+    run_loader &&
+    [ ! -s "${tmp_root}/insmod.log" ] &&
+    grep -Fxq new "${cache}/arctic_fan_controller.ko" &&
+    grep -Fq "staged for the next reboot" "${tmp_root}/stderr.log"
+}
+
+test_revision_upgrade() {
+  policy 2 1 &&
+    revision_set "${cache}" legacy old &&
+    revision_set "${release}" 2 new &&
+    run_loader &&
+    grep -Fxq new "${cache}/arctic_fan_controller.ko" &&
+    grep -Fxq "${cache}/arctic_fan_controller.ko" "${tmp_root}/insmod.log" &&
+    [ ! -e "${cache}.previous" ] || return 1
+  : > "${tmp_root}/downloads.log"
+  run_loader && [ ! -s "${tmp_root}/downloads.log" ]
+}
+
+test_newer_cache() {
+  policy 2 1 &&
+    revision_set "${cache}" 3 newer &&
+    revision_set "${release}" 2 older &&
+    run_loader &&
+    [ ! -s "${tmp_root}/downloads.log" ] &&
+    grep -Fxq newer "${cache}/arctic_fan_controller.ko"
+}
+
+test_verified_fallback() {
+  policy 3 1 && revision_set "${cache}" 2 old || return 1
+  case "$1" in
+    corrupt)
+      revision_set "${release}" 3 new || return 1
+      echo corrupt >> "${release}/arctic_fan_controller.ko"
+      ;;
+    older) revision_set "${release}" legacy older || return 1 ;;
+    same) revision_set "${release}" 2 different || return 1 ;;
+    offline) ;;
+  esac
+  run_loader &&
+    [ -s "${tmp_root}/downloads.log" ] &&
+    grep -Fq "retaining verified driver revision 2" "${tmp_root}/stderr.log" &&
+    grep -Fxq old "${cache}/arctic_fan_controller.ko" &&
+    grep -Fxq "${cache}/arctic_fan_controller.ko" "${tmp_root}/insmod.log"
+}
+
+test_minimum() {
+  policy 3 2 &&
+    revision_set "${cache}" legacy obsolete &&
+    ! run_loader && [ ! -s "${tmp_root}/insmod.log" ] &&
+    revision_set "${release}" 1 obsolete &&
+    ! run_loader && [ ! -s "${tmp_root}/insmod.log" ] &&
+    revision_set "${release}" 2 acceptable &&
+    run_loader && [ -s "${tmp_root}/insmod.log" ] &&
+    grep -Fxq acceptable "${cache}/arctic_fan_controller.ko"
+}
+
+test_bad_revision() {
+  local value
+  for value in null false 0 -1 '"2"' 1.5 2147483648; do
+    revision_set "${release}" "${value}" invalid &&
+      ! run_loader &&
+      grep -Fq "invalid manifest driver_revision" "${tmp_root}/stderr.log" &&
+      [ ! -e "${cache}" ] && [ ! -s "${tmp_root}/insmod.log" ] || return 1
+  done
+}
+
+test_invalid_cache_offline() {
+  revision_set "${cache}" legacy bad || return 1
+  echo corrupt >> "${cache}/arctic_fan_controller.ko"
+  ! run_loader && [ ! -s "${tmp_root}/insmod.log" ]
+}
+
+test_failed_upgrade_rename() {
+  policy 2 1 && revision_set "${cache}" 1 old && revision_set "${release}" 2 new || return 1
+  cat > "${tmp_root}/bin/mv" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  *.new.*) exit 1 ;;
+  *) exec /bin/mv "$@" ;;
+esac
+EOF
+  chmod +x "${tmp_root}/bin/mv" &&
+    ! run_loader && [ ! -s "${tmp_root}/insmod.log" ] &&
+    grep -Fq "cannot install verified cache" "${tmp_root}/stderr.log" &&
+    grep -Fxq old "${cache}/arctic_fan_controller.ko" &&
+    [ ! -e "${cache}.previous" ]
+}
+
+test_interrupted_upgrade() {
+  policy 2 1 &&
+    revision_set "${cache}.previous" 1 old &&
+    run_loader &&
+    grep -Fxq old "${cache}/arctic_fan_controller.ko" &&
+    grep -Fxq "${cache}/arctic_fan_controller.ko" "${tmp_root}/insmod.log"
 }
 
 test_network_failure() {
@@ -349,7 +468,18 @@ assert_ok "wrong module alias" test_wrong_alias
 assert_ok "kernel source not verified" test_kernel_source_not_verified
 assert_ok "non-native modinfo path ignored" test_non_native_modinfo_path_ignored
 assert_ok "stale cache previous kernel ignored" test_stale_cache_previous_kernel
-assert_ok "module already loaded" test_module_already_loaded
+assert_ok "stage upgrade without reloading active module" test_module_already_loaded
+assert_ok "upgrade legacy cache then use it offline" test_revision_upgrade
+assert_ok "newer cache skips network and downgrade" test_newer_cache
+assert_ok "offline fallback to verified cache" test_verified_fallback offline
+assert_ok "corrupt download retains verified cache" test_verified_fallback corrupt
+assert_ok "older release cannot downgrade stale cache" test_verified_fallback older
+assert_ok "same revision avoids flash rewrite" test_verified_fallback same
+assert_ok "minimum revision enforced for cache and download" test_minimum
+assert_ok "invalid revisions never count as legacy" test_bad_revision
+assert_ok "corrupt cache cannot be used offline" test_invalid_cache_offline
+assert_ok "failed upgrade rename restores previous cache" test_failed_upgrade_rename
+assert_ok "interrupted upgrade recovers verified cache" test_interrupted_upgrade
 assert_ok "network failure" test_network_failure
 assert_ok "incomplete download" test_incomplete_download_no_cache_write
 assert_ok "native modprobe failure fails loudly" test_native_modprobe_failure_fails_loudly
