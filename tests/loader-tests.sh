@@ -27,7 +27,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "${out}" ] && [ -n "${url}" ] || exit 2
 [ -f "${url}" ] || exit 22
-cp "${url}" "${out}"
+cat "${url}" > "${out}"
 EOF
 
   cat > "${tmp_root}/bin/modinfo" <<'EOF'
@@ -178,9 +178,58 @@ test_exact_verified_cached_module() {
 
 test_no_cache_valid_release() {
   make_release "6.18.38-Unraid"
-  run_loader
-  [ -f "${tmp_root}/cache/modules/6.18.38-Unraid/build-manifest.json" ]
-  grep -Fq "cache/modules/6.18.38-Unraid/arctic_fan_controller.ko" "${tmp_root}/insmod.log"
+  run_loader &&
+    [ -f "${tmp_root}/cache/modules/6.18.38-Unraid/build-manifest.json" ] &&
+    grep -Fq "cache/modules/6.18.38-Unraid/arctic_fan_controller.ko" "${tmp_root}/insmod.log"
+}
+
+test_cache_write_failure() {
+  local failure="$1"
+  local expected_error="$2"
+  local modules="${tmp_root}/cache/modules"
+  make_release "6.18.38-Unraid" || return 1
+  case "${failure}" in
+    blocked)
+      touch "${modules}" || return 1
+      ;;
+    mktemp)
+      cat > "${tmp_root}/bin/mktemp" <<'EOF'
+#!/usr/bin/env bash
+case "$2" in
+  */modules/*) exit 1 ;;
+  *) exec /usr/bin/mktemp "$@" ;;
+esac
+EOF
+      chmod +x "${tmp_root}/bin/mktemp" || return 1
+      ;;
+    cp)
+      # Simulate running out of space after a partial module write.
+      cat > "${tmp_root}/bin/cp" <<'EOF'
+#!/usr/bin/env bash
+printf 'partial' > "${!#}/arctic_fan_controller.ko"
+exit 1
+EOF
+      chmod +x "${tmp_root}/bin/cp" || return 1
+      ;;
+    corrupt)
+      cat > "${tmp_root}/bin/cp" <<'EOF'
+#!/usr/bin/env bash
+/bin/cp "$@" || exit 1
+printf 'corrupt' >> "${!#}/arctic_fan_controller.ko"
+EOF
+      chmod +x "${tmp_root}/bin/cp" || return 1
+      ;;
+    chmod|mv)
+      ln -s /usr/bin/false "${tmp_root}/bin/${failure}" || return 1
+      ;;
+  esac
+  ! run_loader &&
+    grep -Fq "${expected_error}" "${tmp_root}/stderr.log" &&
+    [ ! -s "${tmp_root}/insmod.log" ] &&
+    ! grep -Fq "Cached verified module set" "${tmp_root}/stderr.log" &&
+    [ ! -e "${modules}/6.18.38-Unraid" ] &&
+    ! compgen -G "${modules}/.6.18.38-Unraid.new.*" >/dev/null &&
+    ! compgen -G "${tmp_root}/tmp/*" >/dev/null
 }
 
 test_release_missing() {
@@ -285,6 +334,12 @@ test_idempotent_rerun_loaded() {
 assert_ok "native module available" test_native_module_available
 assert_ok "exact verified cached module" test_exact_verified_cached_module
 assert_ok "no cache valid release" test_no_cache_valid_release
+assert_ok "blocked cache directory prevents loading" test_cache_write_failure blocked "cannot create cache directory"
+assert_ok "failed staging directory prevents loading" test_cache_write_failure mktemp "cannot create staging directory"
+assert_ok "partial cache copy prevents loading" test_cache_write_failure cp "cannot copy verified module set"
+assert_ok "silent cache corruption prevents loading" test_cache_write_failure corrupt "SHA256 mismatch"
+assert_ok "failed cache chmod prevents loading" test_cache_write_failure chmod "cannot set cache permissions"
+assert_ok "failed cache rename prevents loading" test_cache_write_failure mv "cannot install verified cache"
 assert_ok "GitHub release missing" test_release_missing
 assert_ok "wrong SHA" test_wrong_sha
 assert_ok "manifest kernel mismatch" test_manifest_kernel_mismatch

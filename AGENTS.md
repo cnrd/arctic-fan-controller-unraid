@@ -49,11 +49,16 @@ The plugin is a kernel-module loader only. Do not add fan curves, PWM policy, te
 
 ## Validation
 
+After changing either installed script, run `python3 scripts/plugin-checksums.py --update`
+and include the updated `.plg` checksums, version and changelog in the same commit.
+The plugin workflow checks the manifest and runs the loader tests on pushes and pull requests.
+
 Run the smallest relevant checks after changes. For broad changes, use:
 
 ```sh
 bash -n plugin/usr/local/sbin/arctic-fan-controller-loader plugin/etc/rc.d/rc.arctic-fan-controller tests/loader-tests.sh tests/fetch-kernel-tests.sh scripts/*.sh
 xmllint --noout arctic-fan-controller.plg
+python3 scripts/plugin-checksums.py
 ruby -e 'require "yaml"; YAML.load_file(".github/workflows/build.yml")'
 tests/loader-tests.sh
 tests/fetch-kernel-tests.sh

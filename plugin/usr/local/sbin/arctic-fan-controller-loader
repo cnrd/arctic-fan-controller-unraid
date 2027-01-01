@@ -241,71 +241,54 @@ download_asset() {
 }
 
 download_and_verify() {
-  mkdir -p "${TMP_ROOT}"
-  tmp_dir="$(mktemp -d "${TMP_ROOT}/${PLUGIN_NAME}.${KERNELRELEASE}.XXXXXX")"
+  local tmp_dir="$1"
 
   log "Requesting exact release kernel-${KERNELRELEASE}"
-  if ! download_asset "${MODULE_FILE}" "${tmp_dir}/${MODULE_FILE}"; then
-    rm -rf "${tmp_dir}"
+  download_asset "${MODULE_FILE}" "${tmp_dir}/${MODULE_FILE}" ||
     die "No verified ARCTIC Fan Controller module available for ${KERNELRELEASE}"
-  fi
-  if ! download_asset "${CHECKSUM_FILE}" "${tmp_dir}/${CHECKSUM_FILE}"; then
-    rm -rf "${tmp_dir}"
+  download_asset "${CHECKSUM_FILE}" "${tmp_dir}/${CHECKSUM_FILE}" ||
     die "No verified ARCTIC Fan Controller checksum available for ${KERNELRELEASE}"
-  fi
-  if ! download_asset "${MANIFEST_FILE}" "${tmp_dir}/${MANIFEST_FILE}"; then
-    rm -rf "${tmp_dir}"
+  download_asset "${MANIFEST_FILE}" "${tmp_dir}/${MANIFEST_FILE}" ||
     die "No verified ARCTIC Fan Controller manifest available for ${KERNELRELEASE}"
-  fi
-
-  if ! verify_module_set "${tmp_dir}"; then
-    rm -rf "${tmp_dir}"
-    die "downloaded module set failed verification for ${KERNELRELEASE}"
-  fi
-  printf '%s\n' "${tmp_dir}"
+  verify_module_set "${tmp_dir}"
 }
 
-cache_verified_download() {
-  verified_dir="$1"
-  target="$(cache_dir)"
-  parent="$(dirname "${target}")"
-  staging="${parent}/.${KERNELRELEASE}.new.$$"
-
-  mkdir -p "${parent}"
-  rm -rf "${staging}"
-  mkdir -p "${staging}"
-  cp "${verified_dir}/${MODULE_FILE}" "${staging}/"
-  cp "${verified_dir}/${CHECKSUM_FILE}" "${staging}/"
-  cp "${verified_dir}/${MANIFEST_FILE}" "${staging}/"
-  chmod 0644 "${staging}/${MODULE_FILE}" "${staging}/${CHECKSUM_FILE}" "${staging}/${MANIFEST_FILE}"
-
-  [ ! -e "${target}" ] || die "refusing to overwrite existing cache directory ${target}"
-  mv "${staging}" "${target}"
-  log "Cached verified module set at ${target}"
-}
-
-ensure_verified_cache() {
-  target="$(cache_dir)"
+# Scope cleanup to this invocation. Only the exact cache path is passed to
+# load_external; no command substitution needs to return it on success.
+ensure_verified_cache() (
+  target="$1"
   if [ -d "${target}" ]; then
     log "Cached module found for ${KERNELRELEASE}: ${target}"
     if (verify_module_set "${target}"); then
       log "Cache verification passed for ${KERNELRELEASE}"
-      printf '%s\n' "${target}"
       return 0
     fi
     quarantine_cache "${target}"
   fi
 
-  # Explicit status check: errexit is not inherited inside the
-  # command-substitution subshell running this function, so a failed
-  # download must not fall through to cache handling with an empty path.
-  if ! verified_tmp="$(download_and_verify)"; then
-    return 1
-  fi
-  cache_verified_download "${verified_tmp}"
-  rm -rf "${verified_tmp}"
-  printf '%s\n' "$(cache_dir)"
-}
+  mkdir -p "${TMP_ROOT}" || die "cannot create download directory ${TMP_ROOT}"
+  tmp_dir="$(mktemp -d "${TMP_ROOT}/${PLUGIN_NAME}.${KERNELRELEASE}.XXXXXX")" ||
+    die "cannot create temporary download directory"
+  staging=""
+  trap 'rm -rf "${tmp_dir}"; if [ -n "${staging}" ]; then rm -rf "${staging}"; fi' EXIT
+  download_and_verify "${tmp_dir}"
+
+  parent="${target%/*}"
+  mkdir -p "${parent}" || die "cannot create cache directory ${parent}"
+  staging="$(mktemp -d "${parent}/.${KERNELRELEASE}.new.XXXXXX")" ||
+    die "cannot create staging directory in ${parent}"
+  cp "${tmp_dir}/${MODULE_FILE}" "${tmp_dir}/${CHECKSUM_FILE}" "${tmp_dir}/${MANIFEST_FILE}" "${staging}/" ||
+    die "cannot copy verified module set to ${staging}"
+  chmod 0644 "${staging}/${MODULE_FILE}" "${staging}/${CHECKSUM_FILE}" "${staging}/${MANIFEST_FILE}" ||
+    die "cannot set cache permissions in ${staging}"
+
+  # Verify the bytes written to flash before publishing the directory.
+  verify_module_set "${staging}"
+  [ ! -e "${target}" ] || die "refusing to overwrite existing cache directory ${target}"
+  mv "${staging}" "${target}" || die "cannot install verified cache at ${target}"
+  staging=""
+  log "Cached verified module set at ${target}"
+)
 
 load_external() {
   dir="$1"
@@ -344,11 +327,8 @@ main() {
     return 0
   fi
 
-  # Explicit check: never pass an empty or partially resolved cache path to
-  # load_external, regardless of errexit behavior inside substitutions.
-  if ! verified_cache="$(ensure_verified_cache)"; then
-    return 1
-  fi
+  verified_cache="$(cache_dir)"
+  ensure_verified_cache "${verified_cache}"
   load_external "${verified_cache}"
 }
 

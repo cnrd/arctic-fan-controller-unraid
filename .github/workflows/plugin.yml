@@ -1,0 +1,21 @@
+name: Check Unraid plugin
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify installer URLs and SHA256 checksums
+        run: python3 scripts/plugin-checksums.py
+      - name: Run loader regression tests
+        run: tests/loader-tests.sh
