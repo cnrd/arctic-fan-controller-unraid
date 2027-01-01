@@ -163,9 +163,9 @@ jobs:
         if: steps.target.outputs.skip != 'true' && steps.target.outputs.source_mode != 'local'
         run: |
           set -euo pipefail
-          upstream_commit="e28d0c73d4d7adc9cd3747d81fdc7338217f9a0c"
+          upstream_commit="db9426a9f9b3eab410ed3b67026a0156011146b4"
           upstream_url="https://raw.githubusercontent.com/torvalds/linux/${upstream_commit}/drivers/hwmon/arctic_fan_controller.c"
-          expected_sha256="9082e01f02f7c3e8d348123124f7dec9ac956655b4b004407405f48809af167b"
+          expected_sha256="9da70451595372db9e47bf70fd7832c3a6355d80a5caa7314698d654d4b71c7e"
           mkdir -p build
           curl -L --fail --retry 3 --retry-delay 2 -o build/arctic_fan_controller.upstream.c "${upstream_url}"
           actual_sha256="$(sha256sum driver/arctic_fan_controller.c | awk '{print $1}')"
@@ -243,7 +243,6 @@ jobs:
           cp build/kernel-source.json release/
           cp build/upstream-driver.json release/
           cp build/applied-patches.json release/
-          cp -R patches release/
           cp build/build-manifest.json release/
           cp build/logs/build-module.log release/
           (cd release && sha256sum arctic_fan_controller.ko > arctic_fan_controller.ko.sha256)
@@ -281,10 +280,7 @@ jobs:
             fi
             echo "Compile-time verification only: this release has not been runtime-tested on Unraid hardware."
             echo
-            echo "Vendored driver source matches torvalds/linux e28d0c73d4d7adc9cd3747d81fdc7338217f9a0c drivers/hwmon/arctic_fan_controller.c."
-            echo
-            echo "Applied driver patches:"
-            jq -r 'if length == 0 then "- none" else .[] | "- \(.file) (SHA256: \(.sha256))" end' release/applied-patches.json
+            jq -r '"Built without driver patches from \(.repo) \(.commit) \(.path)."' release/upstream-driver.json
             echo
             echo "Kernel source provenance:"
             jq -r 'to_entries[] | "- \(.key): \(.value)"' release/kernel-source.json

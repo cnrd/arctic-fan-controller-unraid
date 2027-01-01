@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later OR BSD-2-Clause
 /*
  * Linux hwmon driver for ARCTIC Fan Controller
  *
@@ -9,6 +9,7 @@
  * when it receives an OUT report from the host.
  */
 
+#include <linux/cleanup.h>
 #include <linux/completion.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
@@ -17,6 +18,7 @@
 #include <linux/jiffies.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
@@ -35,6 +37,8 @@
  * Measured over 500 iterations: max ~563 ms. Keep 1 s as margin.
  */
 #define ARCTIC_ACK_TIMEOUT_MS		1000
+/* MCU factory default; 40% of 0-255 is 102. */
+#define ARCTIC_PWM_DEFAULT		102
 
 struct arctic_fan_data {
 	struct hid_device *hdev;
@@ -164,7 +168,7 @@ static int arctic_fan_write(struct device *dev, enum hwmon_sensor_types type,
 
 	/*
 	 * Build the buffer and arm write_pending under in_report_lock so that
-	 * reset_resume() cannot clear pwm_duty[] between the pwm_duty[] read
+	 * reset_resume() cannot replace pwm_duty[] between the pwm_duty[] read
 	 * and the buffer write, and raw_event() cannot deliver a stale ACK
 	 * from a previous write into this write's completion.
 	 *
@@ -250,20 +254,33 @@ static const struct hwmon_chip_info arctic_fan_chip_info = {
 	.info = arctic_fan_info,
 };
 
+/*
+ * Serializes hid_get/set_drvdata() and arctic_fan_reset_resume() against
+ * arctic_fan_probe() and arctic_fan_remove(), since hid_driver_reset_resume()
+ * does not hold hdev's device or input locks.
+ */
+static DEFINE_MUTEX(arctic_fan_pm_lock);
+
 static int arctic_fan_reset_resume(struct hid_device *hdev)
 {
-	struct arctic_fan_data *priv = hid_get_drvdata(hdev);
+	struct arctic_fan_data *priv;
 	unsigned long flags;
 
+	guard(mutex)(&arctic_fan_pm_lock);
+
+	priv = hid_get_drvdata(hdev);
+	if (!priv)
+		return 0;
+
 	/*
-	 * The device resets its PWM channels to hardware defaults on power
-	 * loss during suspend. Clear the cached duty values so they reflect
-	 * the unknown hardware state, consistent with probe-time behaviour
-	 * (the device has no GET_REPORT support). Hold in_report_lock so
-	 * this does not race with a concurrent pwm read or write callback.
+	 * The device resets its PWM channels to the MCU factory default
+	 * (40%) on power loss during suspend. Restore the cache to that
+	 * same default, consistent with probe-time behaviour (the device
+	 * has no GET_REPORT support). Hold in_report_lock so this does
+	 * not race with a concurrent pwm read or write callback.
 	 */
 	spin_lock_irqsave(&priv->in_report_lock, flags);
-	memset(priv->pwm_duty, 0, sizeof(priv->pwm_duty));
+	memset(priv->pwm_duty, ARCTIC_PWM_DEFAULT, sizeof(priv->pwm_duty));
 	spin_unlock_irqrestore(&priv->in_report_lock, flags);
 	return 0;
 }
@@ -281,14 +298,15 @@ static int arctic_fan_probe(struct hid_device *hdev,
 	if (ret)
 		return ret;
 
-	priv = devm_kzalloc(&hdev->dev, sizeof(*priv), GFP_KERNEL);
+	priv = devm_kzalloc_obj(&hdev->dev, *priv);
 	if (!priv)
 		return -ENOMEM;
 
 	priv->hdev = hdev;
 	spin_lock_init(&priv->in_report_lock);
 	init_completion(&priv->in_report_received);
-	hid_set_drvdata(hdev, priv);
+	/* Same MCU factory default as reset_resume(); see ARCTIC_PWM_DEFAULT above. */
+	memset(priv->pwm_duty, ARCTIC_PWM_DEFAULT, sizeof(priv->pwm_duty));
 
 	ret = hid_hw_start(hdev, HID_CONNECT_DRIVER);
 	if (ret)
@@ -297,6 +315,9 @@ static int arctic_fan_probe(struct hid_device *hdev,
 	ret = hid_hw_open(hdev);
 	if (ret)
 		goto out_stop;
+
+	scoped_guard(mutex, &arctic_fan_pm_lock)
+		hid_set_drvdata(hdev, priv);
 
 	/*
 	 * Start IO before registering with hwmon. If IO were started after
@@ -326,6 +347,8 @@ static int arctic_fan_probe(struct hid_device *hdev,
 
 out_close:
 	hid_device_io_stop(hdev);
+	scoped_guard(mutex, &arctic_fan_pm_lock)
+		hid_set_drvdata(hdev, NULL);
 	hid_hw_close(hdev);
 out_stop:
 	hid_hw_stop(hdev);
@@ -334,7 +357,12 @@ out_stop:
 
 static void arctic_fan_remove(struct hid_device *hdev)
 {
-	struct arctic_fan_data *priv = hid_get_drvdata(hdev);
+	struct arctic_fan_data *priv;
+
+	scoped_guard(mutex, &arctic_fan_pm_lock) {
+		priv = hid_get_drvdata(hdev);
+		hid_set_drvdata(hdev, NULL);
+	}
 
 	/*
 	 * Unregister hwmon before stopping the HID transport. This removes
@@ -371,4 +399,4 @@ module_hid_driver(arctic_fan_driver);
 
 MODULE_AUTHOR("Aureo Serrano de Souza <aureo.serrano@arctic.de>");
 MODULE_DESCRIPTION("HID hwmon driver for ARCTIC Fan Controller");
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("Dual BSD/GPL");
