@@ -19,3 +19,5 @@ jobs:
         run: python3 scripts/plugin-checksums.py
       - name: Run loader regression tests
         run: tests/loader-tests.sh
+      - name: Test release selection
+        run: python3 tests/test_revisions.py

@@ -1,4 +1,4 @@
-# Kernel releases that scheduled builds must skip.
+# Kernel releases that scheduled builds and automatic revision rebuilds must skip.
 #
 # One kernel release (uname -r value) per line. Blank lines and lines
 # starting with '#' are ignored. Remove an entry once the upstream
