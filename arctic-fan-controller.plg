@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "arctic-fan-controller">
   <!ENTITY author    "cnrd">
-  <!ENTITY version   "2027.01.01">
+  <!ENTITY version   "2027.01.01a">
   <!ENTITY repo      "cnrd/arctic-fan-controller-unraid">
   <!ENTITY rawURL    "https://raw.githubusercontent.com/&repo;/main">
   <!ENTITY pluginURL "&rawURL;/arctic-fan-controller.plg">
@@ -38,6 +38,10 @@
 
 ### 2027.01.01
 - Stop before loading if a cache write fails and verify the files written to flash.
+
+### 2027.01.01a
+- Prefer driver revision 2 and keep verified revision 1 available for offline boots.
+- Stage updates for the next reboot when the driver is already loaded.
 </CHANGES>
 
 <FILE Run="/bin/bash" Method="install">
@@ -51,7 +55,7 @@ mkdir -p /usr/local/emhttp/plugins/arctic-fan-controller
 
 <FILE Name="/usr/local/sbin/arctic-fan-controller-loader" Run="chmod 755 /usr/local/sbin/arctic-fan-controller-loader" Method="install">
 <URL>&rawURL;/plugin/usr/local/sbin/arctic-fan-controller-loader</URL>
-<SHA256>bba9f45dc0ffee6d04d534d1e1c0f5def5b131b7022784e751f4985cecf78753</SHA256>
+<SHA256>2bd0efd17c9caca688b894d9f70338e0fbcbef3feb0a96c1afe63ab8af521cfa</SHA256>
 </FILE>
 
 <FILE Name="/etc/rc.d/rc.arctic-fan-controller" Run="chmod 755 /etc/rc.d/rc.arctic-fan-controller" Method="install">
