@@ -5,10 +5,10 @@ driver `drivers/hwmon/arctic_fan_controller.c`.
 
 The driver source is licensed by its upstream SPDX header:
 
-    SPDX-License-Identifier: GPL-2.0-or-later
+    SPDX-License-Identifier: GPL-2.0-or-later OR BSD-2-Clause
 
 Build scripts, documentation, and repository glue added in this repository are
-also licensed as GPL-2.0-or-later unless a file states otherwise.
+licensed as GPL-2.0-or-later unless a file states otherwise.
 
 The full GNU General Public License version 2 text is available at:
 

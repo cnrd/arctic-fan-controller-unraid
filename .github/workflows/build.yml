@@ -1,6 +1,9 @@
 name: Build Unraid module
 
 on:
+  push:
+    branches: [main]
+    paths: [driver/REVISION]
   schedule:
     - cron: '37 */6 * * *'
   workflow_dispatch:
@@ -35,14 +38,39 @@ permissions:
   id-token: write
   attestations: write
 
-concurrency:
-  group: build-unraid-module-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.kernelrelease || 'scheduled' }}
-  cancel-in-progress: false
-
 jobs:
-  build:
-    name: Build module
+  plan:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      kernels: ${{ steps.targets.outputs.kernels }}
+      revision: ${{ steps.targets.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Select missing, incomplete and outdated releases
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_KERNELRELEASE: ${{ inputs.kernelrelease }}
+        run: python3 scripts/revisions.py plan | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.kernels != '[]'
+    name: Build ${{ matrix.kernel }} revision ${{ needs.plan.outputs.revision }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        kernel: ${{ fromJSON(needs.plan.outputs.kernels) }}
+    concurrency:
+      group: build-unraid-module-${{ matrix.kernel }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    env:
+      DRIVER_REVISION: ${{ needs.plan.outputs.revision }}
 
     steps:
       - name: Check out repository
@@ -54,7 +82,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_UNRAID_VERSION: ${{ inputs.unraid_version }}
-          INPUT_KERNELRELEASE: ${{ inputs.kernelrelease }}
+          INPUT_KERNELRELEASE: ${{ matrix.kernel }}
           INPUT_SOURCE_MODE: ${{ inputs.source_mode }}
           INPUT_ICH777_IMAGE: ${{ inputs.ich777_image }}
           INPUT_ICH777_ARCHIVE_URL: ${{ inputs.ich777_archive_url }}
@@ -62,76 +90,42 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "${EVENT_NAME}" = "schedule" ]; then
-            kernelrelease="$(gh api repos/ich777/unraid_kernel/releases/latest --jq '.tag_name')"
-            source_mode="ich777"
-            unraid_version="auto"
-            ich777_image=""
-            release_tag="kernel-${kernelrelease}"
-            artifact_name="arctic-fan-controller-${kernelrelease}"
-
-            if [ -f "${GITHUB_WORKSPACE}/kernel-blacklist.txt" ] && \
-               grep -Fxq -e "${kernelrelease}" "${GITHUB_WORKSPACE}/kernel-blacklist.txt"; then
-              echo "skip=true" >> "${GITHUB_OUTPUT}"
-              echo "kernelrelease=${kernelrelease}" >> "${GITHUB_OUTPUT}"
-              echo "Blacklisted kernel release ${kernelrelease}; skipping scheduled build."
-              exit 0
-            fi
-
-            assets="$(gh release view "${release_tag}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-            if printf '%s\n' "${assets}" | grep -Fxq "${artifact_name}.zip" && \
-               printf '%s\n' "${assets}" | grep -Fxq "arctic_fan_controller.ko" && \
-               printf '%s\n' "${assets}" | grep -Fxq "arctic_fan_controller.ko.sha256" && \
-               printf '%s\n' "${assets}" | grep -Fxq "build-manifest.json"; then
-              echo "skip=true" >> "${GITHUB_OUTPUT}"
-              echo "kernelrelease=${kernelrelease}" >> "${GITHUB_OUTPUT}"
-              echo "Existing complete release assets for ${release_tag}; skipping scheduled build."
-              exit 0
-            fi
-          else
-            kernelrelease="${INPUT_KERNELRELEASE}"
-            source_mode="${INPUT_SOURCE_MODE:-ich777}"
-            unraid_version="${INPUT_UNRAID_VERSION:-manual}"
-            ich777_image="${INPUT_ICH777_IMAGE}"
-            release_tag="kernel-${kernelrelease}"
-          fi
-
-          [ -n "${kernelrelease}" ] || { echo "kernelrelease is required" >&2; exit 1; }
-
-          previous_commit=""
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && gh release view "${release_tag}" >/dev/null 2>&1; then
-            manifest_api_url="$(gh release view "${release_tag}" --json assets --jq '.assets[] | select(.name == "build-manifest.json") | .apiUrl')"
-            if [ -n "${manifest_api_url}" ]; then
-              previous_commit="$(gh api -H 'Accept: application/octet-stream' "${manifest_api_url}" --jq '.commit' 2>/dev/null || true)"
-            fi
-          fi
+          kernelrelease="${INPUT_KERNELRELEASE}"
+          source_mode="${INPUT_SOURCE_MODE:-ich777}"
+          unraid_version="${INPUT_UNRAID_VERSION:-auto}"
+          ich777_image="${INPUT_ICH777_IMAGE}"
+          release_tag="kernel-${kernelrelease}"
+          # A previous run may have published while this job was queued.
+          python3 scripts/revisions.py resolve >> "${GITHUB_OUTPUT}"
+          grep -Fxq 'skip=true' "${GITHUB_OUTPUT}" && exit 0
 
           archive_url="${INPUT_ICH777_ARCHIVE_URL}"
           archive_sha256="${INPUT_ICH777_ARCHIVE_SHA256}"
 
           if [ "${source_mode}" = "ich777" ] && [ -z "${archive_url}" ]; then
             asset="linux-${kernelrelease}.tar.xz"
-            archive_url="$(gh api "repos/ich777/unraid_kernel/releases/tags/${kernelrelease}" --jq ".assets[] | select(.name == \"${asset}\") | .browser_download_url")"
-            archive_sha256="$(gh api "repos/ich777/unraid_kernel/releases/tags/${kernelrelease}" --jq ".assets[] | select(.name == \"${asset}\") | (.digest // \"\") | sub(\"^sha256:\"; \"\")")"
+            metadata="$(gh api "repos/ich777/unraid_kernel/releases/tags/${kernelrelease}" --jq ".assets[] | select(.name == \"${asset}\")")"
+            archive_url="$(jq -er '.browser_download_url' <<< "$metadata")"
+            archive_sha256="$(jq -r '(.digest // "") | sub("^sha256:"; "")' <<< "$metadata")"
           fi
 
-          if [ "${EVENT_NAME}" = "schedule" ] && [ "${source_mode}" = "ich777" ] && [ -z "${archive_sha256}" ]; then
-            echo "scheduled ich777 builds require a GitHub asset SHA256 digest for linux-${kernelrelease}.tar.xz" >&2
+          if [ "${EVENT_NAME}" != "workflow_dispatch" ] && ! [[ "${archive_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "automatic builds require a GitHub asset SHA256 digest for linux-${kernelrelease}.tar.xz" >&2
             exit 1
           fi
 
           [ "${source_mode}" != "ich777" ] || [ -n "${archive_url}" ] || [ -n "${ich777_image}" ] || { echo "could not resolve ich777 archive or image for ${kernelrelease}" >&2; exit 1; }
 
-          echo "skip=false" >> "${GITHUB_OUTPUT}"
-          echo "kernelrelease=${kernelrelease}" >> "${GITHUB_OUTPUT}"
-          echo "source_mode=${source_mode}" >> "${GITHUB_OUTPUT}"
-          echo "unraid_version=${unraid_version}" >> "${GITHUB_OUTPUT}"
-          echo "ich777_image=${ich777_image}" >> "${GITHUB_OUTPUT}"
-          echo "ich777_archive_url=${archive_url}" >> "${GITHUB_OUTPUT}"
-          echo "ich777_archive_sha256=${archive_sha256}" >> "${GITHUB_OUTPUT}"
-          echo "release_tag=${release_tag}" >> "${GITHUB_OUTPUT}"
-          echo "artifact_name=arctic-fan-controller-${kernelrelease}" >> "${GITHUB_OUTPUT}"
-          echo "previous_commit=${previous_commit}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "kernelrelease=${kernelrelease}"
+            echo "source_mode=${source_mode}"
+            echo "unraid_version=${unraid_version}"
+            echo "ich777_image=${ich777_image}"
+            echo "ich777_archive_url=${archive_url}"
+            echo "ich777_archive_sha256=${archive_sha256}"
+            echo "release_tag=${release_tag}"
+            echo "artifact_name=arctic-fan-controller-${kernelrelease}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Install build tools
         if: steps.target.outputs.skip != 'true'
@@ -156,16 +150,16 @@ jobs:
           ICH777_UNRAID_KERNEL_IMAGE: ${{ steps.target.outputs.ich777_image }}
           ICH777_UNRAID_KERNEL_ARCHIVE_URL: ${{ steps.target.outputs.ich777_archive_url }}
           ICH777_UNRAID_KERNEL_ARCHIVE_SHA256: ${{ steps.target.outputs.ich777_archive_sha256 }}
-          REQUIRE_KERNEL_ARCHIVE_SHA256: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
+          REQUIRE_KERNEL_ARCHIVE_SHA256: ${{ github.event_name != 'workflow_dispatch' && 'true' || 'false' }}
         run: scripts/fetch-kernel.sh
 
       - name: Verify vendored upstream driver
         if: steps.target.outputs.skip != 'true' && steps.target.outputs.source_mode != 'local'
         run: |
           set -euo pipefail
-          upstream_commit="e28d0c73d4d7adc9cd3747d81fdc7338217f9a0c"
+          upstream_commit="db9426a9f9b3eab410ed3b67026a0156011146b4"
           upstream_url="https://raw.githubusercontent.com/torvalds/linux/${upstream_commit}/drivers/hwmon/arctic_fan_controller.c"
-          expected_sha256="9082e01f02f7c3e8d348123124f7dec9ac956655b4b004407405f48809af167b"
+          expected_sha256="9da70451595372db9e47bf70fd7832c3a6355d80a5caa7314698d654d4b71c7e"
           mkdir -p build
           curl -L --fail --retry 3 --retry-delay 2 -o build/arctic_fan_controller.upstream.c "${upstream_url}"
           actual_sha256="$(sha256sum driver/arctic_fan_controller.c | awk '{print $1}')"
@@ -209,6 +203,7 @@ jobs:
           module_name="$(modinfo -F name dist/arctic_fan_controller.ko)"
           jq -n \
             --arg repository "${GITHUB_REPOSITORY}" \
+            --argjson driver_revision "${DRIVER_REVISION}" \
             --arg commit "${GITHUB_SHA}" \
             --arg ref "${GITHUB_REF}" \
             --arg run_id "${GITHUB_RUN_ID}" \
@@ -224,7 +219,7 @@ jobs:
             --slurpfile kernel_source build/kernel-source.json \
             --slurpfile upstream_driver build/upstream-driver.json \
             --slurpfile applied_patches build/applied-patches.json \
-            '{schema_version: 1, repository: $repository, commit: $commit, ref: $ref, github_run_id: $run_id, github_run_attempt: $run_attempt, runner: {os: $runner_os, arch: $runner_arch, kernel: $runner_kernel}, target: {unraid_version: $unraid_version, kernelrelease: $kernelrelease, source_mode: $source_mode}, upstream_driver: $upstream_driver[0], applied_patches: $applied_patches[0], kernel_source: $kernel_source[0], module: {file: "arctic_fan_controller.ko", name: $module_name, sha256: $module_sha256}, verification: {compile_only: true, runtime_validated: false}}' \
+            '{schema_version: 1, driver_revision: $driver_revision, repository: $repository, commit: $commit, ref: $ref, github_run_id: $run_id, github_run_attempt: $run_attempt, runner: {os: $runner_os, arch: $runner_arch, kernel: $runner_kernel}, target: {unraid_version: $unraid_version, kernelrelease: $kernelrelease, source_mode: $source_mode}, upstream_driver: $upstream_driver[0], applied_patches: $applied_patches[0], kernel_source: $kernel_source[0], module: {file: "arctic_fan_controller.ko", name: $module_name, sha256: $module_sha256}, verification: {compile_only: true, runtime_validated: false}}' \
             > build/build-manifest.json
 
       - name: Package release artifact
@@ -243,7 +238,6 @@ jobs:
           cp build/kernel-source.json release/
           cp build/upstream-driver.json release/
           cp build/applied-patches.json release/
-          cp -R patches release/
           cp build/build-manifest.json release/
           cp build/logs/build-module.log release/
           (cd release && sha256sum arctic_fan_controller.ko > arctic_fan_controller.ko.sha256)
@@ -271,7 +265,7 @@ jobs:
           set -euo pipefail
           notes="release-notes-${KERNELRELEASE}.md"
           {
-            echo "ARCTIC Fan Controller module for Unraid kernel ${KERNELRELEASE}."
+            echo "ARCTIC Fan Controller driver revision ${DRIVER_REVISION} for Unraid kernel ${KERNELRELEASE}."
             echo
             echo "Built from repository commit ${GITHUB_SHA}."
             echo
@@ -281,10 +275,7 @@ jobs:
             fi
             echo "Compile-time verification only: this release has not been runtime-tested on Unraid hardware."
             echo
-            echo "Vendored driver source matches torvalds/linux e28d0c73d4d7adc9cd3747d81fdc7338217f9a0c drivers/hwmon/arctic_fan_controller.c."
-            echo
-            echo "Applied driver patches:"
-            jq -r 'if length == 0 then "- none" else .[] | "- \(.file) (SHA256: \(.sha256))" end' release/applied-patches.json
+            jq -r '"Built without driver patches from \(.repo) \(.commit) \(.path)."' release/upstream-driver.json
             echo
             echo "Kernel source provenance:"
             jq -r 'to_entries[] | "- \(.key): \(.value)"' release/kernel-source.json
@@ -313,14 +304,16 @@ jobs:
             "${ARTIFACT_NAME}.zip" \
             release/arctic_fan_controller.ko \
             release/arctic_fan_controller.ko.sha256 \
-            release/build-manifest.json \
             --clobber
 
+          # Publish the new revision marker only after the other uploads succeed.
+          gh release upload "${RELEASE_TAG}" release/build-manifest.json --clobber
+
       - name: Upload artifacts
-        if: always()
+        if: always() && steps.target.outputs.skip != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ steps.target.outputs.artifact_name || 'arctic-fan-controller-skipped' }}
+          name: arctic-fan-controller-${{ matrix.kernel }}
           path: |
             dist/**
             release/**

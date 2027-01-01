@@ -43,10 +43,8 @@ name="$(modinfo -F name "${module}")"
 
 if [ -n "${expected_release}" ]; then
   vermagic="$(modinfo -F vermagic "${module}")"
-  case "${vermagic}" in
-    "${expected_release}"*) ;;
-    *) die "vermagic '${vermagic}' does not start with expected kernel release '${expected_release}'" ;;
-  esac
+  [ "${vermagic%% *}" = "${expected_release}" ] ||
+    die "vermagic '${vermagic}' does not match expected kernel release '${expected_release}'"
 fi
 
 if ! grep -q 'x86-64\|x86_64\|ELF 64-bit.*x86-64' "${dist_dir}/file.txt"; then

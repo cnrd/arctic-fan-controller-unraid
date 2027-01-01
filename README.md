@@ -2,7 +2,7 @@
 
 Provide Linux `hwmon` support for the **ARCTIC Fan Controller (ACFAN00351A)** on Unraid systems whose kernel does not yet include the upstream driver.
 
-This project packages the pinned upstream Linux `arctic_fan_controller` driver with documented repository patches as an external kernel module, automatically builds it for supported Unraid kernel releases, publishes versioned GitHub Releases, and provides an Unraid plugin that automatically downloads, verifies, caches, and loads the correct module for your system.
+This project builds the unmodified upstream Linux `arctic_fan_controller` driver as an external module for supported Unraid kernels. The Unraid plugin downloads, verifies, caches, and loads the matching module from GitHub Releases.
 
 ---
 
@@ -74,7 +74,7 @@ The plugin **never**:
 
 This project provides:
 
-- the pinned upstream Linux kernel driver with documented build-time patches
+- the pinned upstream Linux kernel driver and a separate compatibility header for older kernels
 - automated per-kernel builds
 - GitHub Releases
 - automatic Unraid integration
@@ -101,7 +101,7 @@ Any userspace software can then use the standard Linux `hwmon` interface exposed
 
 # Validation
 
-The plugin and physical controller have been tested on Unraid 7.3.2
+An earlier build was tested with the plugin and physical controller on Unraid 7.3.2
 (`6.18.38-Unraid`). Validation covered exact release download, integrity checks,
 cache installation, module load and unload, USB HID binding, `hwmon` creation,
 RPM input, initial PWM state reporting, and PWM writes at 40% and 100%.
@@ -134,6 +134,15 @@ HID alias:
 hid:b0003g*v00003904p0000F001
 ```
 
+## PWM behavior
+
+The current upstream driver initializes its cached PWM values to the controller's
+40% factory default (`102` out of `255`) at probe and after a USB reset on resume.
+Loading the driver does not set fan speeds. If you reload it without resetting
+the controller, the cached values may differ from the actual settings. Each PWM
+write sends all ten channels, so the first write can set untouched channels to
+40%. Reapply your desired settings for all channels after a reload.
+
 ---
 
 # Architecture
@@ -144,7 +153,7 @@ hid:b0003g*v00003904p0000F001
                          ▼
        driver/arctic_fan_controller.c
                          │
-               Repository patches
+          Build with driver/compat.h
                          │
                          ▼
              GitHub Actions CI
@@ -165,7 +174,7 @@ hid:b0003g*v00003904p0000F001
 The project intentionally separates:
 
 - upstream driver
-- repository patches applied in the build staging directory
+- kernel API compatibility definitions in `driver/compat.h`
 - build system
 - release pipeline
 - Unraid integration
@@ -184,9 +193,6 @@ The project intentionally separates:
 ├── plugin/
 │   ├── plugin files
 │   └── loader scripts
-│
-├── patches/
-│   └── local driver patches
 │
 ├── scripts/
 │   ├── fetch-kernel.sh
@@ -213,14 +219,14 @@ For every build the workflow:
 1. Determines the target kernel.
 2. Downloads the matching prepared kernel build tree.
 3. Verifies kernel source integrity.
-4. Applies repository driver patches in an isolated staging directory.
+4. Checks the vendored driver byte-for-byte against the pinned upstream source.
 5. Builds the external module.
 6. Verifies:
    - module metadata
    - architecture
    - vermagic
    - USB alias
-7. Generates build metadata, including applied patch paths and SHA256 hashes.
+7. Records the upstream commit, source checksum, and module checksum.
 8. Publishes a GitHub Release.
 
 Releases are keyed by the exact kernel release:
@@ -240,8 +246,8 @@ Each release contains:
 - `build-manifest.json`
 - `arctic-fan-controller-<kernel>.zip`
 
-The ZIP additionally contains build logs, verification outputs,
-`applied-patches.json`, and the applied patch files.
+The ZIP additionally contains build logs, verification outputs, and source
+metadata. `applied-patches.json` is an empty array for unpatched builds.
 
 ---
 
@@ -256,7 +262,7 @@ Each release includes a machine-readable manifest describing:
 - kernel source
 - kernel source verification
 - upstream driver commit
-- applied driver patches and their SHA256 hashes
+- applied driver patches, if any in older releases
 - module name
 - module SHA256
 - compile-time and runtime verification status
@@ -352,10 +358,11 @@ drivers/hwmon/arctic_fan_controller.c
 Pinned commit:
 
 ```
-e28d0c73d4d7adc9cd3747d81fdc7338217f9a0c
+db9426a9f9b3eab410ed3b67026a0156011146b4
 ```
 
-The goal of this project is to keep the driver source identical to upstream whenever possible.
+The driver source matches this commit exactly. Check `build-manifest.json`
+for the upstream commit used by a particular kernel release.
 
 ---
 
@@ -369,6 +376,6 @@ The goal of this project is to keep the driver source identical to upstream when
 
 # License
 
-The kernel driver remains subject to the upstream Linux kernel licensing (GPL).
+The upstream driver is available under GPL-2.0-or-later or BSD-2-Clause.
 
 Project-specific scripts, build automation and plugin infrastructure are licensed separately as defined by this repository.
